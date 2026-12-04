@@ -1,96 +1,10 @@
-# WinPEAP — WinPE Autopilot Provisioning
+﻿# C-FER WinPEAP hardening candidate
 
-Register a device with **Windows Autopilot during the WinPE phase** — 4k hardware hash via
-`OA3Tool`, uploaded through Microsoft Graph — then deploy Windows with OSDCloud so the
-device lands Entra‑joined and Intune‑enrolled with minimal touch.
+This copy is verification-only. It can register an approved kiosk and verify its assigned profile once packaged and tested. It cannot deploy Windows, modify the target disk, or reboot. Do not follow upstream quick-start instructions for this copy.
 
-![AP-Provisioning](https://github.com/user-attachments/assets/96b44640-1d2a-431b-8c74-8ba2c71a191f)
-
-## Which guide?
-
-| You are using… | Guide |
-|---|---|
-| **OSDCloud V2** — the `OSDCloud` module / OSDeployCore, workflow engine, `WinPEStartup` profiles | **[docs/OSDCloud-V2.md](docs/OSDCloud-V2.md)** ← current, a thin Autopilot layer for OSDCloud V2 |
-| **OSDCloud V1** — the `OSD` module, `Edit-OSDCloudWinPE`, `-StartOSDCloud` / `-ZTI` | [docs/OSDCloud-V1.md](docs/OSDCloud-V1.md) — still supported |
-
-Both use the same `4kAutopilotHashUpload.ps1`.
-
-## Quick start (V2)
-
-On the build box, in an **elevated PowerShell 7** session (7.6+ — the OSDeploy V2 tooling is a
-`pwsh` workflow). Full details, caveats, and app-registration setup are in
-[docs/OSDCloud-V2.md](docs/OSDCloud-V2.md); the short version:
-
-```powershell
-# --- session 1: modules ---
-Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-Install-Module OSDCloud, OSD -Force -SkipPublisherCheck -Scope AllUsers
-Install-Module OSDeploy -AllowPrerelease -Force -Scope AllUsers      # prerelease-only
-
-# --- close it, open a fresh pwsh (Install-Module doesn't refresh the session) ---
-
-Install-OSDeploySoftware -Name 'adk-25h2' -Force   # ADK + WinPE add-on
-Update-OSDeployCoreDrivers                          # WinPE drivers
-Build-OSDeployBoot                                 # run once, Cancel the picker to seed the stock build profile
-
-# --- the WinPEAP layer + build ---
-iwr https://raw.githubusercontent.com/blawalt/WinPEAP/main/Initialize-WinPEAP.ps1 -OutFile Initialize-WinPEAP.ps1
-.\Initialize-WinPEAP.ps1 -AuthMode DeviceCode      # prompts for Tenant ID + App ID, no secret on media
-
-. C:\ProgramData\OSDeployCore\OSDRepo\Invoke-WinPEAPBuild.ps1
-Invoke-WinPEAPBuild -BuildName AP -Media ISO       # select 'AP' at the profile picker
-```
-
-Output: `C:\ProgramData\OSDeployCore\boot\26100.1-amd64-AP\bootmedia.iso`.
-
-### Fork &amp; pin your own ref
-
-The booted media pulls `bootstrap.ps1` / `4kAutopilotHashUpload.ps1` from GitHub at runtime.
-**Which repo and which branch/tag** are stored in `config.json` on the media (never in git),
-written by `Initialize-WinPEAP.ps1`:
-
-```powershell
-# fork the repo, then:
-iwr https://raw.githubusercontent.com/<you>/WinPEAP/main/Initialize-WinPEAP.ps1 -OutFile Initialize-WinPEAP.ps1
-.\Initialize-WinPEAP.ps1 -Repo <you>/WinPEAP -Ref stable -AuthMode DeviceCode
-```
-
-Pin `-Ref` to a branch or tag **you** control (`main`, your own `stable`, a version tag) so a
-mid-day upstream push can't reach a tech mid-deployment. Changing the ref later = re-run
-`Initialize-WinPEAP.ps1 -Ref <new>` and rebuild the media.
-
-See [docs/OSDCloud-V2.md](docs/OSDCloud-V2.md) for the full walkthrough, the app‑registration
-checklist, and the VM → hardware test plan.
-
-## Repo contents
-
-| File | Used by | Purpose |
-|---|---|---|
-| `Initialize-WinPEAP.ps1` | V2 | Writes `config.json`, the WinPEStartup profile, `winpeap-media.ps1`, and the seeded build profile onto a prepared OSDeployCore box |
-| `Invoke-WinPEAPBuild.ps1` | V2 | Runs `Build-OSDeployBoot` (files staged during the build), verifies, optional USB |
-| `bootstrap.ps1` | V2 | Runtime orchestrator: hash upload → OSDCloud workflow → write `SetupComplete` |
-| `Startup.ps1` | V2 | Optional thin WinPE launcher (only with `-ProfileStyle Loader`) |
-| `4kAutopilotHashUpload.ps1` | V1 + V2 | Generate 4k hash in WinPE, upload to Autopilot (client‑secret **or** device‑code auth) |
-| `oa3tool.exe`, `oa3.cfg`, `input.xml` | V1 + V2 | OA3Tool + config for hash generation |
-| `config.sample.json` | V2 | Template for the media‑side `config.json` (never commit a real one) |
-
-## Authentication modes
-
-| | `ClientSecret` | `DeviceCode` |
-|---|---|---|
-| Client type | Confidential | Public (Allow public client flows = Yes) |
-| Graph permission | `DeviceManagementServiceConfig.ReadWrite.All` — **Application** | same scope — **Delegated** |
-| Secret on media | Yes | **None** |
-| Who needs rights | The app | The signing‑in tech — Intune RBAC "Enrollment programs" permission (not Intune Administrator) |
-| Unattended | Yes | No — interactive sign‑in each run |
-
-## ⚠️ VM testing
-
-Self‑Deploying / Pre‑Provisioning Autopilot profiles require hardware TPM 2.0 attestation and
-will fail on most VMs. To test on a VM, assign the imported device a **User‑Driven** profile.
-Physical hardware works with any profile.
-
----
-
-4k‑hash‑in‑WinPE technique adapted from
-[Mike's MDM blog](https://mikemdm.de/2023/01/29/can-you-create-a-autopilot-hash-from-winpe-yes/).
+1. Review the generated source and keep the original snapshot for comparison. No modules or binaries are downloaded by this patcher.
+2. Before staging, approve a patched ADK/WinPE pair and exact OSDCloud/OSDeploy modules, drivers and OS image. Independently record approved Microsoft binary hashes. Do not use the GitHub OA3 executable. Use only a lab serial and lab app for first tests, and an authorized operator with scoped permissions. Never commit generated config, media or internal logs.
+3. Run Initialize-WinPEAP.ps1 only on the approved build VM. It prepares a fresh Files directory, Autopilot.json and ApprovedPayload.json. It does not modify existing OSDeploy profiles or run the builder. Keep the approved manifest outside the ISO and protect it from changes. Do not create the expected hashes by hashing the finished ISO.
+4. Review the exact OSDeploy profile and media hooks before wiring the new Files folder and Autopilot.json into a lab ISO. Stage only those explicit files, fail copy errors, reject extra files, and use a unique output path. Use Invoke-WinPEAPBuild.ps1 as a verifier, not a builder: pass the payload folder and actual startup profile from the mounted ISO, and the original protected manifest. Also inspect the boot WIM and startup chain for other launchers or downloads. Hash matches alone do not prove the ISO boots the verified launcher.
+5. Lab gates: tampered or missing files, wrong serial, cancelled prompt, failed sign-in, failed import, duplicate record, wrong tag and wrong profile must not start imaging or reboot. Block GitHub; local startup must still function. Graph must remain reachable for live lab registration.
+6. Release blocker: inspect the exact pinned OSDCloud workflow, including target-disk selection, Windows image and driver sources, all injected scripts and restart behavior. Bind technician confirmation to the disk the workflow actually uses and test it using disposable disks before enabling deployment. No guessed volume writes, SetupComplete hook, or PSReadLine deletion in this candidate.
