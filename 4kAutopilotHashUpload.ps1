@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([Parameter(Mandatory)][guid]$TenantId,[Parameter(Mandatory)][guid]$AppId,
       [Parameter(Mandatory)][guid]$ExpectedProfileId,[Parameter(Mandatory)][string]$ExpectedSerial)
 $ErrorActionPreference = 'Stop'
@@ -159,34 +159,40 @@ $token = Get-AuthToken
         if (-not $complete) { throw 'Autopilot import not confirmed. Check Intune before retrying.' }
     }
 
-    for ($i = 0; $i -lt 20; $i++) {
+    $accepted   = @('assignedInSync', 'assignedOutOfSync', 'assignedUnkownSyncState')
+    $deadline   = (Get-Date).AddMinutes(30)
+    $lastStatus = 'not found'
+    while ((Get-Date) -lt $deadline) {
         $records = @(Get-AutopilotDevice -Serial $serial -AuthToken $token)
         if ($records.Count -gt 1) { throw 'Multiple Autopilot records matched the serial.' }
-
         if ($records.Count -eq 1) {
             $device = $records[0]
             if ($device.groupTag -cne $GroupTag) {
                 throw 'The Autopilot group tag does not match. Check Intune.'
             }
-
-            if ($device.deploymentProfileAssignmentStatus -eq 'assignedInSync') {
-                $deviceGuid = $device.id -as [guid]
-                if (-not $deviceGuid) { throw 'Invalid Autopilot device ID.' }
-
-                $uri = 'https://graph.microsoft.com/beta/deviceManagement/windowsAutopilotDeviceIdentities/{0}/deploymentProfile' -f $deviceGuid
-                $profile = Invoke-RestMethod -TimeoutSec 30 -MaximumRedirection 0 -Method Get -Uri $uri `
-                    -Headers @{ Authorization = "Bearer $token" }
-
-                if (($profile.id -as [guid]) -ne $profileGuid) {
-                    throw 'The assigned Autopilot profile is not the approved profile.'
+            $lastStatus = "$($device.deploymentProfileAssignmentStatus)"
+            Write-Host "Profile status: $lastStatus"
+            if ($lastStatus -eq 'failed') {
+                throw "Profile assignment failed: $($device.deploymentProfileAssignmentDetailedStatus)"
+            }
+            if ($accepted -contains $lastStatus) {
+                $found = $false
+                $next = "https://graph.microsoft.com/beta/deviceManagement/windowsAutopilotDeploymentProfiles/$($profileGuid.ToString())/assignedDevices"
+                while ($next) {
+                    $page = Invoke-RestMethod -TimeoutSec 30 -MaximumRedirection 0 -Method Get -Uri $next -Headers @{ Authorization = "Bearer $token" }
+                    if (@($page.value | Where-Object { $_.serialNumber -eq $serial }).Count -gt 0) { $found = $true }
+                    $next = $page.'@odata.nextLink'
                 }
-
-                Write-Host "Verified the Autopilot tag and profile for $serial."
-                return $true
+                if ($found) {
+                    Write-Host "Verified the Autopilot tag and profile for $serial."
+                    return $true
+                }
+                Write-Host 'Waiting for the device to appear under the approved profile...'
             }
         }
+        else { Write-Host 'Waiting for the device to appear in Autopilot...' }
         Start-Sleep -Seconds 15
     }
-
-
+    Write-Host "Last status: $lastStatus"
 throw 'The approved Autopilot profile was not confirmed.'
+
